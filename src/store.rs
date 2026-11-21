@@ -11,7 +11,10 @@ use crate::{
     errors::{Error, Result},
     hash::Hasher,
     object::{Object, ObjectId, ObjectKind},
+    read::ObjectReader,
 };
+
+pub(crate) const BUFFER_SIZE: usize = 64 * 1024; // 64 kb buffer
 
 const STORAGE_ENV_VARIABLE: &str = "HASHB_DEFAULT_STORAGE";
 
@@ -91,9 +94,31 @@ impl ObjectStore {
     }
 
     pub fn put(&self, mut source: impl Read) -> Result<Object> {
-        let mut buffer = [0u8; 64 * 1024]; // 64 kb buffer
+        let mut buffer = [0u8; BUFFER_SIZE];
 
         self.put_with_buffer(&mut source, &mut buffer)
+    }
+
+    pub fn get(&self, id: ObjectId) -> Result<ObjectReader> {
+        let path = self.object_path(id);
+
+        let file = std::fs::File::open(path)?;
+
+        let metadata = file.metadata()?;
+        let size = metadata
+            .len()
+            .try_into()
+            .map_err(|_| io::Error::other("object is too large"))?;
+
+        let object = Object::new(id, ObjectKind::Blob, size);
+        let reader: Box<dyn Read + Send> = Box::new(file);
+
+        Ok(ObjectReader { object, reader })
+    }
+
+    pub fn get_to<W: Write>(&self, id: ObjectId, mut destination: W) -> Result<u64> {
+        let mut reader = self.get(id)?;
+        Ok(io::copy(&mut reader, &mut destination)?)
     }
 
     fn put_with_buffer(&self, mut source: impl Read, buffer: &mut [u8]) -> Result<Object> {
