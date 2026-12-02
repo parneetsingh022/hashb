@@ -3,6 +3,7 @@ pub mod errors;
 mod cli;
 mod hash;
 mod object;
+mod read;
 mod store;
 
 use std::{
@@ -26,6 +27,14 @@ fn main() -> anyhow::Result<()> {
 
     match args.command {
         Command::Put { file } => handle_put(file, store_path)?,
+        Command::Get { object_id } => {
+            let store = ObjectStore::new(store_path.as_ref())?;
+
+            let stdout = io::stdout();
+            let mut stdout = stdout.lock();
+
+            store.get_to(object_id, &mut stdout)?;
+        }
     }
 
     Ok(())
