@@ -102,7 +102,13 @@ impl ObjectStore {
     pub fn get(&self, id: ObjectId) -> Result<ObjectReader> {
         let path = self.object_path(id);
 
-        let file = std::fs::File::open(path)?;
+        let file = std::fs::File::open(&path).map_err(|error| {
+            if error.kind() == io::ErrorKind::NotFound {
+                Error::NotFound(id.to_string())
+            } else {
+                error.into()
+            }
+        })?;
 
         let metadata = file.metadata()?;
         let size = metadata
