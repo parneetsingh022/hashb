@@ -222,6 +222,22 @@ mod tests {
         }
     }
 
+    /// A mock writer that simulates an unrecoverable I/O error on write.
+    struct FailingWriter;
+
+    impl Write for FailingWriter {
+        fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+            Err(io::Error::new(
+                io::ErrorKind::WriteZero,
+                "simulated write failure",
+            ))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
     #[test]
     fn new_initializes_internal_directories() -> Result<()> {
         let dir = tempfile::tempdir()?;
@@ -535,6 +551,192 @@ mod tests {
 
         assert_eq!(actual, path);
         assert!(!path.exists());
+
+        Ok(())
+    }
+
+    #[test]
+    fn get_retrieves_stored_object() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = ObjectStore::new(Some(dir.path())).unwrap();
+        let data = b"Hello World";
+
+        let stored = store.put(&data[..])?;
+        let mut reader = store.get(stored.id())?;
+
+        assert_eq!(reader.object.id(), stored.id());
+        assert_eq!(reader.object.size(), data.len());
+
+        let mut retrieved = Vec::new();
+        reader.read_to_end(&mut retrieved)?;
+        assert_eq!(retrieved, data);
+
+        Ok(())
+    }
+
+    #[test]
+    fn get_retrieves_empty_object() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = ObjectStore::new(Some(dir.path())).unwrap();
+
+        let stored = store.put(&b""[..])?;
+        let mut reader = store.get(stored.id())?;
+
+        assert_eq!(reader.object.id(), stored.id());
+        assert_eq!(reader.object.size(), 0);
+
+        let mut retrieved = Vec::new();
+        reader.read_to_end(&mut retrieved)?;
+        assert!(retrieved.is_empty());
+
+        Ok(())
+    }
+
+    #[test]
+    fn get_retrieves_large_object_across_chunk_boundaries() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = ObjectStore::new(Some(dir.path())).unwrap();
+
+        let size = 100 * 1024;
+        let data: Vec<u8> = (0..size).map(|i| (i % 256) as u8).collect();
+
+        let stored = store.put(&data[..])?;
+        let mut reader = store.get(stored.id())?;
+
+        assert_eq!(reader.object.size(), size);
+
+        let mut retrieved = Vec::new();
+        reader.read_to_end(&mut retrieved)?;
+        assert_eq!(retrieved, data);
+
+        Ok(())
+    }
+
+    #[test]
+    fn get_returns_not_found_for_missing_object() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = ObjectStore::new(Some(dir.path())).unwrap();
+        let missing_id = hash_test_data(b"does not exist");
+
+        let result = store.get(missing_id);
+
+        assert!(matches!(
+            result,
+            Err(Error::NotFound(ref id)) if id == &missing_id.to_string()
+        ));
+
+        Ok(())
+    }
+
+    #[test]
+    fn get_bubbles_up_non_not_found_io_errors() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = ObjectStore::new(Some(dir.path())).unwrap();
+        let id = hash_test_data(b"corrupted entry");
+        let path = store.object_path(id);
+
+        // Place a directory where the object file should be so opening/reading fails
+        // with an I/O error other than NotFound
+        fs::create_dir_all(&path)?;
+
+        let result = store.get(id);
+
+        // On Unix, opening a directory succeeds and reading fails; on Windows, opening fails.
+        // Either way, it must not be mapped to Error::NotFound.
+        match result {
+            Err(Error::NotFound(_)) => panic!("Expected non-NotFound error"),
+            Err(_) => {}
+            Ok(mut reader) => {
+                let mut buf = Vec::new();
+                assert!(reader.read_to_end(&mut buf).is_err());
+            }
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn get_to_copies_object_to_writer() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = ObjectStore::new(Some(dir.path())).unwrap();
+        let data = b"Streaming directly to writer";
+
+        let stored = store.put(&data[..])?;
+        let mut output = Vec::new();
+
+        let bytes_written = store.get_to(stored.id(), &mut output)?;
+
+        assert_eq!(bytes_written, data.len() as u64);
+        assert_eq!(output, data);
+
+        Ok(())
+    }
+
+    #[test]
+    fn get_to_copies_empty_object() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = ObjectStore::new(Some(dir.path())).unwrap();
+
+        let stored = store.put(&b""[..])?;
+        let mut output = Vec::new();
+
+        let bytes_written = store.get_to(stored.id(), &mut output)?;
+
+        assert_eq!(bytes_written, 0);
+        assert!(output.is_empty());
+
+        Ok(())
+    }
+
+    #[test]
+    fn get_to_copies_large_object_across_chunk_boundaries() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = ObjectStore::new(Some(dir.path())).unwrap();
+
+        let size = 100 * 1024;
+        let data: Vec<u8> = (0..size).map(|i| (i % 256) as u8).collect();
+
+        let stored = store.put(&data[..])?;
+        let mut output = Vec::new();
+
+        let bytes_written = store.get_to(stored.id(), &mut output)?;
+
+        assert_eq!(bytes_written, size as u64);
+        assert_eq!(output, data);
+
+        Ok(())
+    }
+
+    #[test]
+    fn get_to_returns_not_found_for_missing_object() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = ObjectStore::new(Some(dir.path())).unwrap();
+        let missing_id = hash_test_data(b"missing object");
+        let mut output = Vec::new();
+
+        let result = store.get_to(missing_id, &mut output);
+
+        assert!(matches!(
+            result,
+            Err(Error::NotFound(ref id)) if id == &missing_id.to_string()
+        ));
+        assert!(output.is_empty());
+
+        Ok(())
+    }
+
+    #[test]
+    fn get_to_bubbles_up_writer_errors() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = ObjectStore::new(Some(dir.path())).unwrap();
+        let stored = store.put(&b"Hello World"[..])?;
+
+        let result = store.get_to(stored.id(), FailingWriter);
+
+        assert!(matches!(
+            result,
+            Err(Error::Io(ref err)) if err.kind() == io::ErrorKind::WriteZero
+        ));
 
         Ok(())
     }
