@@ -15,6 +15,21 @@ pub enum Error {
     #[error("no such file or directory: '{}'", path.display())]
     InvalidPath { path: PathBuf },
 
-    #[error("invalid object id hex format: {0}")]
+    #[error("invalid object id: expected 64-character hex string ({0})")]
     HexParse(#[from] hex::FromHexError),
+}
+
+impl Error {
+    /// Returns the process exit code corresponding to this error.
+    ///
+    /// - `1` for [`Error::NotFound`] (clean lookup miss).
+    /// - `2` for all other variants (fatal I/O, path, or input errors).
+    pub fn exit_code(&self) -> std::process::ExitCode {
+        match self {
+            Error::NotFound(_) => std::process::ExitCode::from(1),
+            Error::Io(_) | Error::InvalidPath { .. } | Error::HexParse(_) => {
+                std::process::ExitCode::from(2)
+            }
+        }
+    }
 }

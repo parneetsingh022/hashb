@@ -9,7 +9,8 @@ mod store;
 use std::{
     fs::File,
     io::{self, IsTerminal},
-    path::Path,
+    path::{Path, PathBuf},
+    process::ExitCode,
 };
 
 use anyhow::Context;
@@ -17,25 +18,40 @@ use clap::Parser;
 
 use crate::{
     cli::{Cli, Command},
+    errors::Error,
+    object::ObjectId,
     store::ObjectStore,
 };
 
-fn main() -> anyhow::Result<()> {
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("error: {err:#}");
+            err.downcast_ref::<Error>()
+                .map_or(ExitCode::from(2), |e| e.exit_code())
+        }
+    }
+}
+
+fn run() -> anyhow::Result<()> {
     let args = Cli::parse();
 
     let store_path = args.path;
 
     match args.command {
         Command::Put { file } => handle_put(file, store_path)?,
-        Command::Get { object_id } => {
-            let store = ObjectStore::new(store_path.as_ref())?;
-
-            let stdout = io::stdout();
-            let mut stdout = stdout.lock();
-
-            store.get_to(object_id, &mut stdout)?;
-        }
+        Command::Get { object_id } => handle_get(object_id, store_path)?,
     }
+
+    Ok(())
+}
+
+fn handle_get(object_id: ObjectId, store_path: Option<PathBuf>) -> anyhow::Result<()> {
+    let store = ObjectStore::new(store_path.as_ref())?;
+    let mut stdout = io::stdout().lock();
+
+    store.get_to(object_id, &mut stdout)?;
 
     Ok(())
 }
