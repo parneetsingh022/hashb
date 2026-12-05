@@ -20,14 +20,19 @@ pub enum Error {
 }
 
 impl Error {
+    pub const EXIT_NOT_FOUND: u8 = 1;
+    pub const EXIT_FAILURE: u8 = 2;
+
     /// Returns the process exit code corresponding to this error.
     ///
     /// - `1` for [`Error::NotFound`] (clean lookup miss).
     /// - `2` for all other variants (fatal I/O, path, or input errors).
-    pub fn exit_code(&self) -> std::process::ExitCode {
+    pub fn exit_code(&self) -> ExitCode {
         match self {
-            Error::NotFound(_) => std::process::ExitCode::from(1),
-            Error::Io(_) | Error::InvalidPath { .. } | Error::HexParse(_) => ExitCode::from(2),
+            Error::NotFound(_) => ExitCode::from(Self::EXIT_NOT_FOUND),
+            Error::Io(_) | Error::InvalidPath { .. } | Error::HexParse(_) => {
+                ExitCode::from(Self::EXIT_FAILURE)
+            }
         }
     }
 }

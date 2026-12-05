@@ -29,7 +29,7 @@ fn main() -> ExitCode {
         Err(err) => {
             eprintln!("error: {err:#}");
             err.downcast_ref::<Error>()
-                .map_or(ExitCode::from(2), |e| e.exit_code())
+                .map_or(ExitCode::from(Error::EXIT_FAILURE), |e| e.exit_code())
         }
     }
 }
