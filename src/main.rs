@@ -8,7 +8,7 @@ mod store;
 
 use std::{
     fs::File,
-    io::{self, IsTerminal},
+    io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -26,6 +26,7 @@ use crate::{
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
+        Err(err) if is_broken_pipe(&err) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("error: {err:#}");
             err.downcast_ref::<Error>()
@@ -52,6 +53,7 @@ fn handle_get(object_id: ObjectId, store_path: Option<PathBuf>) -> anyhow::Resul
     let mut stdout = io::stdout().lock();
 
     store.get_to(object_id, &mut stdout)?;
+    stdout.flush()?;
 
     Ok(())
 }
@@ -96,4 +98,12 @@ fn handle_put(
     println!("{}", object.id());
 
     Ok(())
+}
+
+fn is_broken_pipe(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        cause
+            .downcast_ref::<io::Error>()
+            .is_some_and(|io_err| io_err.kind() == io::ErrorKind::BrokenPipe)
+    })
 }
