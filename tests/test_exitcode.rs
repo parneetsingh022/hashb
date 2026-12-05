@@ -1,6 +1,9 @@
 mod common;
 
-use std::fs;
+use std::{
+    fs,
+    process::{Command, Stdio},
+};
 
 use predicates::prelude::*;
 use tempfile::tempdir;
@@ -73,6 +76,35 @@ fn test_invalid_object_id_arg_returns_exitcode_2() -> Result<(), Box<dyn std::er
         .assert()
         .code(2)
         .stderr(predicate::str::contains("invalid value"));
+
+    Ok(())
+}
+
+#[test]
+fn test_broken_pipe_exits_cleanly() -> Result<(), Box<dyn std::error::Error>> {
+    let workspace = tempdir()?;
+    let payload = "x".repeat(128 * 1024);
+    let hash = get_blake3_hash(&payload);
+
+    hashb(workspace.path())?
+        .arg("put")
+        .write_stdin(payload)
+        .assert()
+        .success();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hashb"))
+        .env("HASHB_DEFAULT_STORAGE", workspace.path())
+        .arg("get")
+        .arg(&hash)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+
+    drop(child.stdout.take());
+
+    let output = child.wait_with_output()?;
+    assert!(output.status.success());
+    assert!(output.stderr.is_empty());
 
     Ok(())
 }
