@@ -26,6 +26,8 @@ use crate::{
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
+        // Exit silently when a downstream consumer closes stdout early (e.g., `hashb get <id> | head`).
+        // Rust ignores SIGPIPE by default, surfacing it as `io::ErrorKind::BrokenPipe`.
         Err(err) if is_broken_pipe(&err) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("error: {err:#}");
