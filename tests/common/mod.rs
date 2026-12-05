@@ -18,3 +18,7 @@ pub fn stored_object_path(store_root: &Path, hex_hash: &str) -> PathBuf {
     let (dir, file_name) = hex_hash.split_at(2);
     store_root.join("objects").join(dir).join(file_name)
 }
+
+pub fn get_blake3_hash(payload: impl AsRef<[u8]>) -> String {
+    blake3::hash(payload.as_ref()).to_hex().to_string()
+}

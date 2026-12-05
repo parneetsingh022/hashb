@@ -5,6 +5,8 @@ use predicates::prelude::*;
 use std::io::Write;
 use tempfile::{NamedTempFile, tempdir};
 
+use crate::common::get_blake3_hash;
+
 #[test]
 fn test_put_prints_hash_to_stdout() -> Result<(), Box<dyn std::error::Error>> {
     let workspace = tempdir()?;
@@ -54,12 +56,12 @@ fn test_put_creates_object_file_in_store() -> Result<(), Box<dyn std::error::Err
 fn test_put_reads_from_stdin() -> Result<(), Box<dyn std::error::Error>> {
     let workspace = tempdir()?;
 
-    let input = b"test put reads from stdin";
-    let expected_hash = blake3::hash(input).to_hex().to_string();
+    let input = "test put reads from stdin";
+    let expected_hash = get_blake3_hash(input);
 
     hashb(workspace.path())?
         .arg("put")
-        .write_stdin(input.as_slice())
+        .write_stdin(input)
         .assert()
         .success()
         .stdout(predicate::str::starts_with(expected_hash.as_str()));
@@ -79,9 +81,7 @@ fn test_put_with_custom_store() -> Result<(), Box<dyn std::error::Error>> {
     let mut file = NamedTempFile::new()?;
     write!(file, "test put with custom store")?;
 
-    let expected_hash = blake3::hash(b"test put with custom store")
-        .to_hex()
-        .to_string();
+    let expected_hash = get_blake3_hash("test put with custom store");
 
     hashb(workspace.path())?
         .arg("--path")
@@ -105,15 +105,15 @@ fn test_store_flag_overrides_env() -> Result<(), Box<dyn std::error::Error>> {
     let custom_store = workspace.path().join("custom_store");
     std::fs::create_dir(&custom_store)?;
 
-    let input = b"test store flag overrides environment";
-    let expected_hash = blake3::hash(input).to_hex().to_string();
+    let input = "test store flag overrides environment";
+    let expected_hash = get_blake3_hash(input);
 
     hashb(workspace.path())?
         .env("HASHB_DEFAULT_STORAGE", &default_store)
         .arg("--path")
         .arg(&custom_store)
         .arg("put")
-        .write_stdin(input.as_slice())
+        .write_stdin(input)
         .assert()
         .success();
 
@@ -130,14 +130,14 @@ fn test_put_stdin_with_custom_store() -> Result<(), Box<dyn std::error::Error>> 
     let store_path = workspace.path().join("custom_store");
     std::fs::create_dir(&store_path)?;
 
-    let input = b"test stdin with custom store";
-    let expected_hash = blake3::hash(input).to_hex().to_string();
+    let input = "test stdin with custom store";
+    let expected_hash = get_blake3_hash(input);
 
     hashb(workspace.path())?
         .arg("--path")
         .arg(&store_path)
         .arg("put")
-        .write_stdin(input.as_slice())
+        .write_stdin(input)
         .assert()
         .success()
         .stdout(predicate::str::starts_with(expected_hash.as_str()));

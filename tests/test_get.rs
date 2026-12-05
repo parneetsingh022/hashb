@@ -1,18 +1,19 @@
 mod common;
 
-use common::hashb;
 use predicates::prelude::*;
 use tempfile::tempdir;
+
+use crate::common::{get_blake3_hash, hashb};
 
 #[test]
 fn test_get_prints_object_contents_to_stdout() -> Result<(), Box<dyn std::error::Error>> {
     let workspace = tempdir()?;
-    let payload = b"round-trip cli payload";
-    let hash = blake3::hash(payload).to_hex().to_string();
+    let payload = "round-trip cli payload";
+    let hash = get_blake3_hash(payload);
 
     hashb(workspace.path())?
         .arg("put")
-        .write_stdin(payload.as_slice())
+        .write_stdin(payload)
         .assert()
         .success();
 
@@ -21,7 +22,7 @@ fn test_get_prints_object_contents_to_stdout() -> Result<(), Box<dyn std::error:
         .arg(&hash)
         .assert()
         .success()
-        .stdout(predicate::eq(payload.as_slice()));
+        .stdout(predicate::eq(payload));
 
     Ok(())
 }
@@ -54,14 +55,14 @@ fn test_get_from_custom_store() -> Result<(), Box<dyn std::error::Error>> {
     let store_path = workspace.path().join("custom_store");
     std::fs::create_dir(&store_path)?;
 
-    let payload = b"stored in custom path";
-    let hash = blake3::hash(payload).to_hex().to_string();
+    let payload = "stored in custom path";
+    let hash = get_blake3_hash(payload);
 
     hashb(workspace.path())?
         .arg("--path")
         .arg(&store_path)
         .arg("put")
-        .write_stdin(payload.as_slice())
+        .write_stdin(payload)
         .assert()
         .success();
 
@@ -72,7 +73,7 @@ fn test_get_from_custom_store() -> Result<(), Box<dyn std::error::Error>> {
         .arg(&hash)
         .assert()
         .success()
-        .stdout(predicate::eq(payload.as_slice()));
+        .stdout(predicate::eq(payload));
 
     Ok(())
 }

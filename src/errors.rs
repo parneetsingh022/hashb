@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::{path::PathBuf, process::ExitCode};
 
 use thiserror::Error;
 
@@ -27,9 +27,53 @@ impl Error {
     pub fn exit_code(&self) -> std::process::ExitCode {
         match self {
             Error::NotFound(_) => std::process::ExitCode::from(1),
-            Error::Io(_) | Error::InvalidPath { .. } | Error::HexParse(_) => {
-                std::process::ExitCode::from(2)
-            }
+            Error::Io(_) | Error::InvalidPath { .. } | Error::HexParse(_) => ExitCode::from(2),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io;
+
+    #[test]
+    fn not_found_returns_exit_code_1() {
+        assert_eq!(Error::NotFound("abc".into()).exit_code(), ExitCode::from(1));
+    }
+
+    #[test]
+    fn fatal_errors_return_exit_code_2() {
+        assert_eq!(
+            Error::Io(io::Error::other("disk error")).exit_code(),
+            ExitCode::from(2)
+        );
+        assert_eq!(
+            Error::InvalidPath {
+                path: "/bad".into()
+            }
+            .exit_code(),
+            ExitCode::from(2)
+        );
+        assert_eq!(
+            Error::HexParse(hex::FromHexError::OddLength).exit_code(),
+            ExitCode::from(2)
+        );
+    }
+
+    #[test]
+    fn error_messages_format_cleanly() {
+        let not_found = Error::NotFound("deadbeef".into()).to_string();
+        assert!(not_found.contains("deadbeef"));
+        assert!(not_found.contains("not found"));
+
+        let invalid_path = Error::InvalidPath {
+            path: "/missing/file".into(),
+        }
+        .to_string();
+        assert!(invalid_path.contains("/missing/file"));
+
+        let hex_err = Error::HexParse(hex::FromHexError::OddLength).to_string();
+        assert!(hex_err.contains("Odd number of digits"));
     }
 }
