@@ -186,7 +186,7 @@ mod tests {
         assert!(expected_objects.is_dir());
 
         // Verify internal layout state
-        assert_eq!(store.layout, Layout::new(expected_base));
+        assert_eq!(store.layout, Layout::with_root(expected_base));
 
         Ok(())
     }

@@ -18,7 +18,39 @@ pub struct Layout {
 }
 
 impl Layout {
-    pub fn new(storage_dir: impl AsRef<Path>) -> Self {
+    /// Resolves and validates the storage layout using standard precedence rules.
+    ///
+    /// Selects the root storage directory in the following order:
+    /// 1. Explicit `cli_path` override, if provided.
+    /// 2. The `HASHB_DEFAULT_STORAGE` environment variable, if set.
+    /// 3. The platform-specific local application data directory.
+    ///
+    /// This method validates that any explicit or environment-configured path points
+    /// to an existing directory, but does not create the internal `objects` or
+    /// `tmp` subdirectories on disk. Call [`Layout::ensure_dirs`] to initialize the
+    /// directory structure.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidPath`] if `cli_path` or `HASHB_DEFAULT_STORAGE` is
+    /// empty or does not refer to an existing directory, or an I/O error if the
+    /// OS default data directory cannot be determined.
+    pub fn resolve(cli_path: Option<impl AsRef<Path>>) -> Result<Self> {
+        let env_path = env::var_os(STORAGE_ENV_VARIABLE);
+        Self::resolve_from(
+            cli_path.as_ref().map(AsRef::as_ref),
+            env_path.as_deref().map(Path::new),
+        )
+    }
+
+    /// Creates a `Layout` anchored at the given `storage_dir`.
+    ///
+    /// Derives the internal `objects` and `tmp` subdirectories directly from
+    /// `storage_dir` without checking environment variables, validating existence,
+    /// or touching the filesystem. Call [`Layout::ensure_dirs`] to create the
+    /// directories on disk, or use [`Layout::resolve`] to discover and validate a
+    /// storage location from CLI overrides, environment variables, or the OS default.
+    pub fn with_root(storage_dir: impl AsRef<Path>) -> Self {
         let storage_dir = storage_dir.as_ref().to_path_buf();
         let objects_dir = storage_dir.join("objects");
         let temp_dir = storage_dir.join("tmp");
@@ -28,30 +60,6 @@ impl Layout {
             objects_dir,
             temp_dir,
         }
-    }
-
-    /// Resolves storage location: explicit override -> `HASHB_DEFAULT_STORAGE` -> OS default.
-    pub fn resolve(cli_path: Option<impl AsRef<Path>>) -> Result<Self> {
-        let env_path = env::var_os(STORAGE_ENV_VARIABLE);
-        Self::resolve_from(
-            cli_path.as_ref().map(AsRef::as_ref),
-            env_path.as_deref().map(Path::new),
-        )
-    }
-
-    /// Pure resolution helper so unit tests never touch process environment variables.
-    fn resolve_from(path: Option<&Path>, env_path: Option<&Path>) -> Result<Self> {
-        let storage_dir = match path {
-            Some(path) if path.is_dir() => path.to_path_buf(),
-            Some(path) => {
-                return Err(Error::InvalidPath {
-                    path: path.to_path_buf(),
-                });
-            }
-            None => get_storage_dir(env_path.map(Path::new))?,
-        };
-
-        Ok(Layout::new(storage_dir))
     }
 
     pub fn ensure_dirs(&self) -> Result<()> {
@@ -69,6 +77,21 @@ impl Layout {
 
     pub fn temp_path(&self) -> &Path {
         &self.temp_dir
+    }
+
+    /// Pure resolution helper so unit tests never touch process environment variables.
+    fn resolve_from(path: Option<&Path>, env_path: Option<&Path>) -> Result<Self> {
+        let storage_dir = match path {
+            Some(path) if path.is_dir() => path.to_path_buf(),
+            Some(path) => {
+                return Err(Error::InvalidPath {
+                    path: path.to_path_buf(),
+                });
+            }
+            None => get_storage_dir(env_path.map(Path::new))?,
+        };
+
+        Ok(Layout::with_root(storage_dir))
     }
 }
 
@@ -113,7 +136,7 @@ mod tests {
     #[test]
     fn new_derives_expected_paths() {
         let base = Path::new("/tmp/hashb-store");
-        let layout = Layout::new(base);
+        let layout = Layout::with_root(base);
 
         assert_eq!(layout.storage_dir, base);
         assert_eq!(layout.objects_dir, base.join("objects"));
@@ -124,7 +147,7 @@ mod tests {
     #[test]
     fn ensure_dirs_creates_objects_and_tmp_directories() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let layout = Layout::new(dir.path());
+        let layout = Layout::with_root(dir.path());
 
         assert!(!layout.objects_dir.exists());
         assert!(!layout.temp_dir.exists());
@@ -140,7 +163,7 @@ mod tests {
     #[test]
     fn ensure_dirs_is_idempotent() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let layout = Layout::new(dir.path());
+        let layout = Layout::with_root(dir.path());
 
         layout.ensure_dirs()?;
         layout.ensure_dirs()?;
@@ -157,7 +180,7 @@ mod tests {
         let file_path = dir.path().join("not-a-dir");
         fs::write(&file_path, b"data")?;
 
-        let layout = Layout::new(&file_path);
+        let layout = Layout::with_root(&file_path);
         assert!(layout.ensure_dirs().is_err());
 
         Ok(())
@@ -165,7 +188,7 @@ mod tests {
 
     #[test]
     fn object_path_uses_two_char_hex_fanout() {
-        let layout = Layout::new("/tmp/hashb-store");
+        let layout = Layout::with_root("/tmp/hashb-store");
         let mut bytes = [0u8; 32];
         bytes[0] = 0xab;
         bytes[1] = 0xcd;
@@ -198,7 +221,7 @@ mod tests {
 
     #[test]
     fn resolve_uses_system_default_when_none() -> Result<()> {
-        let expected = Layout::new(system_storage_dir()?);
+        let expected = Layout::with_root(system_storage_dir()?);
         let actual = Layout::resolve_from(None, None)?;
 
         assert_eq!(actual, expected);
@@ -226,7 +249,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let actual = Layout::resolve_from(None, Some(dir.path()))?;
 
-        assert_eq!(actual, Layout::new(dir.path()));
+        assert_eq!(actual, Layout::with_root(dir.path()));
 
         Ok(())
     }
@@ -238,7 +261,7 @@ mod tests {
 
         let actual = Layout::resolve_from(Some(cli_dir.path()), Some(env_dir.path()))?;
 
-        assert_eq!(actual, Layout::new(cli_dir.path()));
+        assert_eq!(actual, Layout::with_root(cli_dir.path()));
 
         Ok(())
     }
