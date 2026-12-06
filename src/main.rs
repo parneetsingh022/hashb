@@ -23,6 +23,8 @@ use crate::{
     store::ObjectStore,
 };
 
+pub(crate) const STORAGE_ENV_VARIABLE: &str = "HASHB_DEFAULT_STORAGE";
+
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,

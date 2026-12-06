@@ -1,11 +1,12 @@
 use std::{
-    env, fs, io,
+    env, fs,
     path::{Path, PathBuf},
 };
 
 use directories::ProjectDirs;
 
 use crate::{
+    STORAGE_ENV_VARIABLE,
     errors::{Error, Result},
     object::ObjectId,
 };
@@ -95,8 +96,6 @@ impl Layout {
     }
 }
 
-const STORAGE_ENV_VARIABLE: &str = "HASHB_DEFAULT_STORAGE";
-
 /// Resolves the storage directory, prioritizing the environment override.
 ///
 /// Uses `env_path` when provided, otherwise falls back to the system default.
@@ -119,12 +118,7 @@ fn get_storage_dir(env_path: Option<&Path>) -> Result<PathBuf> {
 /// Uses the operating system's local application data directory.
 /// Returns an error if the directory cannot be determined.
 fn system_storage_dir() -> Result<PathBuf> {
-    let dirs = ProjectDirs::from("", "", "hashb").ok_or_else(|| {
-        io::Error::other(format!(
-            "Could not determine the default application data directory. \
-             Set the {STORAGE_ENV_VARIABLE} environment variable to specify a storage directory."
-        ))
-    })?;
+    let dirs = ProjectDirs::from("", "", "hashb").ok_or(Error::NoDefaultStorageDir)?;
 
     Ok(dirs.data_local_dir().to_path_buf())
 }
