@@ -30,7 +30,7 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         // Exit silently when a downstream consumer closes stdout early (e.g., `hashb get <id> | head`).
         // Rust ignores SIGPIPE by default, surfacing it as `io::ErrorKind::BrokenPipe`.
-        Err(err) if is_broken_pipe(&err) => ExitCode::SUCCESS,
+        Err(err) if is_broken_pipe_error(&err) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("error: {err:#}");
             err.downcast_ref::<Error>()
@@ -104,7 +104,7 @@ fn handle_put(
     Ok(())
 }
 
-fn is_broken_pipe(err: &anyhow::Error) -> bool {
+fn is_broken_pipe_error(err: &anyhow::Error) -> bool {
     err.chain().any(|cause| {
         cause
             .downcast_ref::<io::Error>()
