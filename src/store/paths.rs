@@ -81,36 +81,24 @@ impl StorePath {
     }
 
     /// Pure resolution helper so unit tests never touch process environment variables.
-    fn resolve_from(path: Option<&Path>, env_path: Option<&Path>) -> Result<Self> {
-        let storage_dir = match path {
-            Some(path) if path.is_dir() => path.to_path_buf(),
-            Some(path) => {
-                return Err(Error::InvalidPath {
-                    path: path.to_path_buf(),
-                });
-            }
-            None => get_storage_dir(env_path.map(Path::new))?,
+    fn resolve_from(cli_path: Option<&Path>, env_path: Option<&Path>) -> Result<Self> {
+        let storage_dir = match cli_path.or(env_path) {
+            Some(path) => validate_dir(path)?,
+            None => system_storage_dir()?,
         };
 
-        Ok(StorePath::with_root(storage_dir))
+        Ok(Self::with_root(storage_dir))
     }
 }
 
-/// Resolves the storage directory, prioritizing the environment override.
-///
-/// Uses `env_path` when provided, otherwise falls back to the system default.
-/// Returns an error if the provided path is empty.
-fn get_storage_dir(env_path: Option<&Path>) -> Result<PathBuf> {
-    if let Some(path) = env_path {
-        if !path.is_dir() {
-            return Err(Error::InvalidPath {
-                path: path.to_path_buf(),
-            });
-        }
-        return Ok(path.to_path_buf());
+fn validate_dir(path: &Path) -> Result<PathBuf> {
+    if !path.is_dir() {
+        return Err(Error::InvalidPath {
+            path: path.to_path_buf(),
+        });
     }
 
-    system_storage_dir()
+    Ok(path.to_path_buf())
 }
 
 /// Returns the platform-specific default storage directory for hashb.
