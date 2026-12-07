@@ -12,14 +12,14 @@ use crate::{
 };
 
 #[derive(Debug, Clone, Eq, PartialEq)]
-pub struct Layout {
+pub struct StorePath {
     storage_dir: PathBuf,
     objects_dir: PathBuf,
     temp_dir: PathBuf,
 }
 
-impl Layout {
-    /// Resolves and validates the storage layout using standard precedence rules.
+impl StorePath {
+    /// Resolves and validates the storage path using standard precedence rules.
     ///
     /// Selects the root storage directory in the following order:
     /// 1. Explicit `cli_path` override, if provided.
@@ -28,7 +28,7 @@ impl Layout {
     ///
     /// This method validates that any explicit or environment-configured path points
     /// to an existing directory, but does not create the internal `objects` or
-    /// `tmp` subdirectories on disk. Call [`Layout::ensure_dirs`] to initialize the
+    /// `tmp` subdirectories on disk. Call [`StorePath::ensure_dirs`] to initialize the
     /// directory structure.
     ///
     /// # Errors
@@ -44,12 +44,12 @@ impl Layout {
         )
     }
 
-    /// Creates a `Layout` anchored at the given `storage_dir`.
+    /// Creates a `StorePath` anchored at the given `storage_dir`.
     ///
     /// Derives the internal `objects` and `tmp` subdirectories directly from
     /// `storage_dir` without checking environment variables, validating existence,
-    /// or touching the filesystem. Call [`Layout::ensure_dirs`] to create the
-    /// directories on disk, or use [`Layout::resolve`] to discover and validate a
+    /// or touching the filesystem. Call [`StorePath::ensure_dirs`] to create the
+    /// directories on disk, or use [`StorePath::resolve`] to discover and validate a
     /// storage location from CLI overrides, environment variables, or the OS default.
     pub fn with_root(storage_dir: impl AsRef<Path>) -> Self {
         let storage_dir = storage_dir.as_ref().to_path_buf();
@@ -92,7 +92,7 @@ impl Layout {
             None => get_storage_dir(env_path.map(Path::new))?,
         };
 
-        Ok(Layout::with_root(storage_dir))
+        Ok(StorePath::with_root(storage_dir))
     }
 }
 
@@ -130,26 +130,26 @@ mod tests {
     #[test]
     fn new_derives_expected_paths() {
         let base = Path::new("/tmp/hashb-store");
-        let layout = Layout::with_root(base);
+        let path = StorePath::with_root(base);
 
-        assert_eq!(layout.storage_dir, base);
-        assert_eq!(layout.objects_dir, base.join("objects"));
-        assert_eq!(layout.temp_dir, base.join("tmp"));
-        assert_eq!(layout.temp_path(), base.join("tmp"));
+        assert_eq!(path.storage_dir, base);
+        assert_eq!(path.objects_dir, base.join("objects"));
+        assert_eq!(path.temp_dir, base.join("tmp"));
+        assert_eq!(path.temp_path(), base.join("tmp"));
     }
 
     #[test]
     fn ensure_dirs_creates_objects_and_tmp_directories() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let layout = Layout::with_root(dir.path());
+        let path = StorePath::with_root(dir.path());
 
-        assert!(!layout.objects_dir.exists());
-        assert!(!layout.temp_dir.exists());
+        assert!(!path.objects_dir.exists());
+        assert!(!path.temp_dir.exists());
 
-        layout.ensure_dirs()?;
+        path.ensure_dirs()?;
 
-        assert!(layout.objects_dir.is_dir());
-        assert!(layout.temp_dir.is_dir());
+        assert!(path.objects_dir.is_dir());
+        assert!(path.temp_dir.is_dir());
 
         Ok(())
     }
@@ -157,13 +157,13 @@ mod tests {
     #[test]
     fn ensure_dirs_is_idempotent() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let layout = Layout::with_root(dir.path());
+        let path = StorePath::with_root(dir.path());
 
-        layout.ensure_dirs()?;
-        layout.ensure_dirs()?;
+        path.ensure_dirs()?;
+        path.ensure_dirs()?;
 
-        assert!(layout.objects_dir.is_dir());
-        assert!(layout.temp_dir.is_dir());
+        assert!(path.objects_dir.is_dir());
+        assert!(path.temp_dir.is_dir());
 
         Ok(())
     }
@@ -174,15 +174,15 @@ mod tests {
         let file_path = dir.path().join("not-a-dir");
         fs::write(&file_path, b"data")?;
 
-        let layout = Layout::with_root(&file_path);
-        assert!(layout.ensure_dirs().is_err());
+        let path = StorePath::with_root(&file_path);
+        assert!(path.ensure_dirs().is_err());
 
         Ok(())
     }
 
     #[test]
     fn object_path_uses_two_char_hex_fanout() {
-        let layout = Layout::with_root("/tmp/hashb-store");
+        let path = StorePath::with_root("/tmp/hashb-store");
         let mut bytes = [0u8; 32];
         bytes[0] = 0xab;
         bytes[1] = 0xcd;
@@ -196,7 +196,7 @@ mod tests {
             .join("ab")
             .join(&hex[2..]);
 
-        assert_eq!(layout.object_path(id), expected);
+        assert_eq!(path.object_path(id), expected);
     }
 
     #[test]
@@ -215,8 +215,8 @@ mod tests {
 
     #[test]
     fn resolve_uses_system_default_when_none() -> Result<()> {
-        let expected = Layout::with_root(system_storage_dir()?);
-        let actual = Layout::resolve_from(None, None)?;
+        let expected = StorePath::with_root(system_storage_dir()?);
+        let actual = StorePath::resolve_from(None, None)?;
 
         assert_eq!(actual, expected);
 
@@ -225,13 +225,13 @@ mod tests {
 
     #[test]
     fn resolve_rejects_empty_cli_and_env_paths() {
-        let cli_err = Layout::resolve_from(Some(Path::new("")), None);
+        let cli_err = StorePath::resolve_from(Some(Path::new("")), None);
         assert!(matches!(
             cli_err,
             Err(Error::InvalidPath { ref path }) if path.as_os_str().is_empty()
         ));
 
-        let env_err = Layout::resolve_from(None, Some(Path::new("")));
+        let env_err = StorePath::resolve_from(None, Some(Path::new("")));
         assert!(matches!(
             env_err,
             Err(Error::InvalidPath { ref path }) if path.as_os_str().is_empty()
@@ -241,9 +241,9 @@ mod tests {
     #[test]
     fn resolve_uses_env_path_when_cli_is_none() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let actual = Layout::resolve_from(None, Some(dir.path()))?;
+        let actual = StorePath::resolve_from(None, Some(dir.path()))?;
 
-        assert_eq!(actual, Layout::with_root(dir.path()));
+        assert_eq!(actual, StorePath::with_root(dir.path()));
 
         Ok(())
     }
@@ -253,9 +253,9 @@ mod tests {
         let cli_dir = tempfile::tempdir()?;
         let env_dir = tempfile::tempdir()?;
 
-        let actual = Layout::resolve_from(Some(cli_dir.path()), Some(env_dir.path()))?;
+        let actual = StorePath::resolve_from(Some(cli_dir.path()), Some(env_dir.path()))?;
 
-        assert_eq!(actual, Layout::with_root(cli_dir.path()));
+        assert_eq!(actual, StorePath::with_root(cli_dir.path()));
 
         Ok(())
     }
@@ -267,7 +267,7 @@ mod tests {
 
         assert!(!path.exists());
 
-        let result = Layout::resolve_from(Some(&path), None);
+        let result = StorePath::resolve_from(Some(&path), None);
         assert!(matches!(
             result,
             Err(Error::InvalidPath { path: err_path }) if err_path == path
@@ -282,7 +282,7 @@ mod tests {
         let file = dir.path().join("not-a-directory");
         fs::write(&file, b"data")?;
 
-        let result = Layout::resolve_from(Some(&file), None);
+        let result = StorePath::resolve_from(Some(&file), None);
 
         assert!(matches!(
             result,

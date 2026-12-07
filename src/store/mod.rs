@@ -1,4 +1,4 @@
-pub mod layout;
+pub(crate) mod paths;
 
 use std::{
     fs,
@@ -13,21 +13,21 @@ use crate::{
     hash::Hasher,
     object::{Object, ObjectId, ObjectKind},
     read::ObjectReader,
-    store::layout::Layout,
+    store::paths::StorePath,
 };
 
 pub(crate) const BUFFER_SIZE: usize = 64 * 1024; // 64 kb buffer
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct ObjectStore {
-    layout: Layout,
+    layout: StorePath,
 }
 
 impl ObjectStore {
     pub fn new(cli_storage_path: Option<impl AsRef<Path>>) -> Result<Self> {
         // Choose system storage directory unless specified by the user
         // using `--path` option.
-        let layout = Layout::resolve(cli_storage_path)?;
+        let layout = StorePath::resolve(cli_storage_path)?;
         layout.ensure_dirs()?;
 
         Ok(Self { layout })
@@ -185,8 +185,8 @@ mod tests {
         assert!(expected_temp.is_dir());
         assert!(expected_objects.is_dir());
 
-        // Verify internal layout state
-        assert_eq!(store.layout, Layout::with_root(expected_base));
+        // Verify internal path state
+        assert_eq!(store.layout, StorePath::with_root(expected_base));
 
         Ok(())
     }
