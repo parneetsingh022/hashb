@@ -116,7 +116,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn new_derives_expected_paths() {
+    fn with_root_derives_expected_paths() {
         let base = Path::new("/tmp/hashb-store");
         let path = StorePath::with_root(base);
 
