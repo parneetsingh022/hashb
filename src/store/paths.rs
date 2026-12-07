@@ -1,0 +1,282 @@
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+};
+
+use directories::ProjectDirs;
+
+use crate::{
+    STORAGE_ENV_VARIABLE,
+    errors::{Error, Result},
+    object::ObjectId,
+};
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct StorePath {
+    storage_dir: PathBuf,
+    objects_dir: PathBuf,
+    temp_dir: PathBuf,
+}
+
+impl StorePath {
+    /// Resolves and validates the storage path using standard precedence rules.
+    ///
+    /// Selects the root storage directory in the following order:
+    /// 1. Explicit `cli_path` override, if provided.
+    /// 2. The `HASHB_DEFAULT_STORAGE` environment variable, if set.
+    /// 3. The platform-specific local application data directory.
+    ///
+    /// This method validates that any explicit or environment-configured path points
+    /// to an existing directory, but does not create the internal `objects` or
+    /// `tmp` subdirectories on disk. Call [`StorePath::ensure_dirs`] to initialize the
+    /// directory structure.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidPath`] if `cli_path` or `HASHB_DEFAULT_STORAGE` is
+    /// empty or does not refer to an existing directory, or an I/O error if the
+    /// OS default data directory cannot be determined.
+    pub fn resolve(cli_path: Option<impl AsRef<Path>>) -> Result<Self> {
+        let env_path = env::var_os(STORAGE_ENV_VARIABLE);
+        Self::resolve_from(
+            cli_path.as_ref().map(AsRef::as_ref),
+            env_path.as_deref().map(Path::new),
+        )
+    }
+
+    pub fn ensure_dirs(&self) -> Result<()> {
+        fs::create_dir_all(&self.objects_dir)?;
+        fs::create_dir_all(&self.temp_dir)?;
+
+        Ok(())
+    }
+
+    pub fn object_path(&self, id: ObjectId) -> PathBuf {
+        let hash = id.to_string();
+
+        self.objects_dir.join(&hash[..2]).join(&hash[2..])
+    }
+
+    pub fn temp_path(&self) -> &Path {
+        &self.temp_dir
+    }
+
+    /// Creates a `StorePath` anchored at the given `storage_dir`.
+    ///
+    /// Derives the internal `objects` and `tmp` subdirectories directly from
+    /// `storage_dir` without checking environment variables, validating existence,
+    /// or touching the filesystem. Call [`StorePath::ensure_dirs`] to create the
+    /// directories on disk, or use [`StorePath::resolve`] to discover and validate a
+    /// storage location from CLI overrides, environment variables, or the OS default.
+    pub(crate) fn with_root(storage_dir: impl AsRef<Path>) -> Self {
+        let storage_dir = storage_dir.as_ref().to_path_buf();
+        let objects_dir = storage_dir.join("objects");
+        let temp_dir = storage_dir.join("tmp");
+
+        Self {
+            storage_dir,
+            objects_dir,
+            temp_dir,
+        }
+    }
+
+    /// Pure resolution helper so unit tests never touch process environment variables.
+    fn resolve_from(cli_path: Option<&Path>, env_path: Option<&Path>) -> Result<Self> {
+        let storage_dir = match cli_path.or(env_path) {
+            Some(path) => validate_dir(path)?,
+            None => system_storage_dir()?,
+        };
+
+        Ok(Self::with_root(storage_dir))
+    }
+}
+
+fn validate_dir(path: &Path) -> Result<PathBuf> {
+    if !path.is_dir() {
+        return Err(Error::InvalidPath {
+            path: path.to_path_buf(),
+        });
+    }
+
+    Ok(path.to_path_buf())
+}
+
+/// Returns the platform-specific default storage directory for hashb.
+///
+/// Uses the operating system's local application data directory.
+/// Returns an error if the directory cannot be determined.
+fn system_storage_dir() -> Result<PathBuf> {
+    let dirs = ProjectDirs::from("", "", "hashb").ok_or(Error::NoDefaultStorageDir)?;
+
+    Ok(dirs.data_local_dir().to_path_buf())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn with_root_derives_expected_paths() {
+        let base = Path::new("/tmp/hashb-store");
+        let path = StorePath::with_root(base);
+
+        assert_eq!(path.storage_dir, base);
+        assert_eq!(path.objects_dir, base.join("objects"));
+        assert_eq!(path.temp_dir, base.join("tmp"));
+        assert_eq!(path.temp_path(), base.join("tmp"));
+    }
+
+    #[test]
+    fn ensure_dirs_creates_objects_and_tmp_directories() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = StorePath::with_root(dir.path());
+
+        assert!(!path.objects_dir.exists());
+        assert!(!path.temp_dir.exists());
+
+        path.ensure_dirs()?;
+
+        assert!(path.objects_dir.is_dir());
+        assert!(path.temp_dir.is_dir());
+
+        Ok(())
+    }
+
+    #[test]
+    fn ensure_dirs_is_idempotent() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = StorePath::with_root(dir.path());
+
+        path.ensure_dirs()?;
+        path.ensure_dirs()?;
+
+        assert!(path.objects_dir.is_dir());
+        assert!(path.temp_dir.is_dir());
+
+        Ok(())
+    }
+
+    #[test]
+    fn ensure_dirs_fails_when_base_path_is_a_file() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file_path = dir.path().join("not-a-dir");
+        fs::write(&file_path, b"data")?;
+
+        let path = StorePath::with_root(&file_path);
+        assert!(path.ensure_dirs().is_err());
+
+        Ok(())
+    }
+
+    #[test]
+    fn object_path_uses_two_char_hex_fanout() {
+        let path = StorePath::with_root("/tmp/hashb-store");
+        let mut bytes = [0u8; 32];
+        bytes[0] = 0xab;
+        bytes[1] = 0xcd;
+        bytes[31] = 0xef;
+
+        let id = ObjectId::new(bytes);
+        let hex = id.to_string();
+
+        let expected = Path::new("/tmp/hashb-store")
+            .join("objects")
+            .join("ab")
+            .join(&hex[2..]);
+
+        assert_eq!(path.object_path(id), expected);
+    }
+
+    #[test]
+    fn system_storage_dir_uses_platform_default() -> anyhow::Result<()> {
+        let actual = system_storage_dir()?;
+
+        let expected = ProjectDirs::from("", "", "hashb")
+            .ok_or_else(|| anyhow::anyhow!("Could not determine project directory"))?
+            .data_local_dir()
+            .to_path_buf();
+
+        assert_eq!(actual, expected);
+
+        Ok(())
+    }
+
+    #[test]
+    fn resolve_uses_system_default_when_none() -> Result<()> {
+        let expected = StorePath::with_root(system_storage_dir()?);
+        let actual = StorePath::resolve_from(None, None)?;
+
+        assert_eq!(actual, expected);
+
+        Ok(())
+    }
+
+    #[test]
+    fn resolve_rejects_empty_cli_and_env_paths() {
+        let cli_err = StorePath::resolve_from(Some(Path::new("")), None);
+        assert!(matches!(
+            cli_err,
+            Err(Error::InvalidPath { ref path }) if path.as_os_str().is_empty()
+        ));
+
+        let env_err = StorePath::resolve_from(None, Some(Path::new("")));
+        assert!(matches!(
+            env_err,
+            Err(Error::InvalidPath { ref path }) if path.as_os_str().is_empty()
+        ));
+    }
+
+    #[test]
+    fn resolve_uses_env_path_when_cli_is_none() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let actual = StorePath::resolve_from(None, Some(dir.path()))?;
+
+        assert_eq!(actual, StorePath::with_root(dir.path()));
+
+        Ok(())
+    }
+
+    #[test]
+    fn resolve_prefers_cli_path_over_env_path() -> Result<()> {
+        let cli_dir = tempfile::tempdir()?;
+        let env_dir = tempfile::tempdir()?;
+
+        let actual = StorePath::resolve_from(Some(cli_dir.path()), Some(env_dir.path()))?;
+
+        assert_eq!(actual, StorePath::with_root(cli_dir.path()));
+
+        Ok(())
+    }
+
+    #[test]
+    fn resolve_rejects_nonexistent_path() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("nonexistent");
+
+        assert!(!path.exists());
+
+        let result = StorePath::resolve_from(Some(&path), None);
+        assert!(matches!(
+            result,
+            Err(Error::InvalidPath { path: err_path }) if err_path == path
+        ));
+
+        Ok(())
+    }
+
+    #[test]
+    fn resolve_rejects_regular_file_path() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("not-a-directory");
+        fs::write(&file, b"data")?;
+
+        let result = StorePath::resolve_from(Some(&file), None);
+
+        assert!(matches!(
+            result,
+            Err(Error::InvalidPath { ref path }) if path == &file
+        ));
+
+        Ok(())
+    }
+}

@@ -1,8 +1,9 @@
-use directories::ProjectDirs;
+pub mod paths;
+
 use std::{
-    env, fs,
+    fs,
     io::{self, Read, Write},
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 use tempfile::NamedTempFile;
@@ -12,85 +13,24 @@ use crate::{
     hash::Hasher,
     object::{Object, ObjectId, ObjectKind},
     read::ObjectReader,
+    store::paths::StorePath,
 };
 
 pub(crate) const BUFFER_SIZE: usize = 64 * 1024; // 64 kb buffer
 
-const STORAGE_ENV_VARIABLE: &str = "HASHB_DEFAULT_STORAGE";
-
-/// Returns the platform-specific default storage directory for hashb.
-///
-/// Uses the operating system's local application data directory.
-/// Returns an error if the directory cannot be determined.
-fn system_storage_dir() -> Result<PathBuf> {
-    let dirs = ProjectDirs::from("", "", "hashb").ok_or_else(|| {
-        io::Error::other(format!(
-            "Could not determine the default application data directory. \
-             Set the {STORAGE_ENV_VARIABLE} environment variable to specify a storage directory."
-        ))
-    })?;
-
-    Ok(dirs.data_local_dir().to_path_buf())
-}
-
-/// Resolves the storage directory, prioritizing the environment override.
-///
-/// Uses `env_path` when provided, otherwise falls back to the system default.
-/// Returns an error if the provided path is empty.
-fn get_storage_dir(env_path: Option<&Path>) -> Result<PathBuf> {
-    // check path in env variable
-    if let Some(path) = env_path {
-        if path.as_os_str().is_empty() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "HASHB_DEFAULT_STORAGE cannot be empty",
-            )
-            .into());
-        }
-        return Ok(PathBuf::from(path));
-    }
-
-    // Revert to default storage directory
-    system_storage_dir()
-}
-
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct ObjectStore {
-    root: PathBuf,
-    temp_dir: PathBuf,
-    objects_dir: PathBuf,
+    layout: StorePath,
 }
 
 impl ObjectStore {
-    pub fn new(root: Option<impl AsRef<Path>>) -> Result<Self> {
+    pub fn new(cli_storage_path: Option<impl AsRef<Path>>) -> Result<Self> {
         // Choose system storage directory unless specified by the user
         // using `--path` option.
-        let root_path = match root {
-            Some(path) if path.as_ref().is_dir() => path.as_ref().to_path_buf(),
-            Some(path) => {
-                return Err(Error::InvalidPath {
-                    path: path.as_ref().to_path_buf(),
-                });
-            }
-            None => {
-                let env_path = env::var_os(STORAGE_ENV_VARIABLE);
-                get_storage_dir(env_path.as_deref().map(Path::new))?
-            }
-        };
+        let layout = StorePath::resolve(cli_storage_path)?;
+        layout.ensure_dirs()?;
 
-        let temp_dir = root_path.join("tmp");
-        let objects_dir = root_path.join("objects");
-
-        // We only check/create temp once to avoid
-        // IO checking overhead during put.
-        fs::create_dir_all(&temp_dir)?;
-        fs::create_dir_all(&objects_dir)?;
-
-        Ok(Self {
-            root: root_path.to_path_buf(),
-            temp_dir,
-            objects_dir,
-        })
+        Ok(Self { layout })
     }
 
     pub fn put(&self, mut source: impl Read) -> Result<Object> {
@@ -100,7 +40,7 @@ impl ObjectStore {
     }
 
     pub fn get(&self, id: ObjectId) -> Result<ObjectReader> {
-        let path = self.object_path(id);
+        let path = self.layout.object_path(id);
 
         let file = std::fs::File::open(&path).map_err(|error| {
             if error.kind() == io::ErrorKind::NotFound {
@@ -128,7 +68,7 @@ impl ObjectStore {
     }
 
     fn put_with_buffer(&self, mut source: impl Read, buffer: &mut [u8]) -> Result<Object> {
-        let mut temp = NamedTempFile::new_in(&self.temp_dir)?;
+        let mut temp = NamedTempFile::new_in(self.layout.temp_path())?;
         let mut hasher = Hasher::new();
         let mut size: usize = 0;
 
@@ -151,7 +91,7 @@ impl ObjectStore {
 
         let object_id = hasher.finalize();
         let object = Object::new(object_id, ObjectKind::Blob, size);
-        let obj_path = self.object_path(object.id());
+        let obj_path = self.layout.object_path(object.id());
 
         // Early return pattern for identical objects
         if !obj_path.exists() {
@@ -167,12 +107,6 @@ impl ObjectStore {
         }
 
         Ok(object)
-    }
-
-    fn object_path(&self, id: ObjectId) -> PathBuf {
-        let hash = id.to_string();
-
-        self.objects_dir.join(&hash[..2]).join(&hash[2..])
     }
 }
 
@@ -241,7 +175,7 @@ mod tests {
     #[test]
     fn new_initializes_internal_directories() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let store = ObjectStore::new(Some(dir.path())).unwrap();
+        let store = ObjectStore::new(Some(dir.path()))?;
 
         let expected_base = dir.path();
         let expected_temp = expected_base.join("tmp");
@@ -249,10 +183,10 @@ mod tests {
 
         // Verify physical creation
         assert!(expected_temp.is_dir());
+        assert!(expected_objects.is_dir());
 
-        // Verify internal state
-        assert_eq!(store.temp_dir, expected_temp);
-        assert_eq!(store.objects_dir, expected_objects);
+        // Verify internal path state
+        assert_eq!(store.layout, StorePath::with_root(expected_base));
 
         Ok(())
     }
@@ -292,7 +226,7 @@ mod tests {
 
         let expected = dir.path().join("objects").join(&hash[..2]).join(&hash[2..]);
 
-        assert_eq!(store.object_path(id), expected);
+        assert_eq!(store.layout.object_path(id), expected);
 
         Ok(())
     }
@@ -305,7 +239,7 @@ mod tests {
 
         // put() now reads the stream and returns the Object metadata
         let object = store.put(&data[..])?;
-        let path = store.object_path(object.id()); // Or object.id() if you made it private with a getter
+        let path = store.layout.object_path(object.id()); // Or object.id() if you made it private with a getter
 
         assert!(path.is_file());
         assert_eq!(fs::read(path)?, data);
@@ -319,7 +253,7 @@ mod tests {
         let store = ObjectStore::new(Some(dir.path())).unwrap();
 
         let object = store.put(&b"Hello World"[..])?;
-        let path = store.object_path(object.id());
+        let path = store.layout.object_path(object.id());
 
         assert!(path.parent().unwrap().is_dir());
 
@@ -336,7 +270,7 @@ mod tests {
         let object2 = store.put(&data[..])?; // Second put
 
         assert_eq!(object1.id(), object2.id());
-        assert_eq!(fs::read(store.object_path(object1.id()))?, data);
+        assert_eq!(fs::read(store.layout.object_path(object1.id()))?, data);
 
         Ok(())
     }
@@ -349,7 +283,7 @@ mod tests {
 
         // Predict the ID before we stream it
         let expected_id = hash_test_data(data);
-        let path = store.object_path(expected_id);
+        let path = store.layout.object_path(expected_id);
 
         // Intentionally poison the cache
         fs::create_dir_all(path.parent().unwrap())?;
@@ -372,7 +306,7 @@ mod tests {
         let object = store.put(&data[..])?;
         store.put(&data[..])?;
 
-        let path = store.object_path(object.id());
+        let path = store.layout.object_path(object.id());
 
         // Ensure the objects directory only has the final blob
         assert_eq!(fs::read_dir(path.parent().unwrap())?.count(), 1);
@@ -390,7 +324,7 @@ mod tests {
         let store = ObjectStore::new(Some(dir.path())).unwrap();
 
         let object = store.put(&b""[..])?;
-        let path = store.object_path(object.id());
+        let path = store.layout.object_path(object.id());
 
         assert!(path.is_file());
         assert!(fs::read(path)?.is_empty());
@@ -413,7 +347,7 @@ mod tests {
         store.put(&data[..])?;
 
         // Verify the objects directory has exactly 1 file (no duplicates)
-        let obj_path = store.object_path(object.id());
+        let obj_path = store.layout.object_path(object.id());
         assert_eq!(fs::read_dir(obj_path.parent().unwrap())?.count(), 1);
 
         // Verify the tmp directory is completely empty
@@ -453,7 +387,7 @@ mod tests {
         );
 
         assert_eq!(object.size(), data.len());
-        let obj_path = store.object_path(object.id());
+        let obj_path = store.layout.object_path(object.id());
         assert_eq!(std::fs::read(obj_path)?, data);
 
         Ok(())
@@ -472,7 +406,7 @@ mod tests {
 
         assert_eq!(object.size(), size);
 
-        let path = store.object_path(object.id());
+        let path = store.layout.object_path(object.id());
         assert_eq!(fs::read(path)?, data);
 
         Ok(())
@@ -491,66 +425,6 @@ mod tests {
         } else {
             panic!("Expected Io error variant");
         }
-
-        Ok(())
-    }
-
-    #[test]
-    fn system_storage_dir_uses_platform_default() -> anyhow::Result<()> {
-        let actual = system_storage_dir()?;
-
-        let expected = ProjectDirs::from("", "", "hashb")
-            .ok_or_else(|| anyhow::anyhow!("Could not determine project directory"))?
-            .data_local_dir()
-            .to_path_buf();
-
-        assert_eq!(actual, expected);
-
-        Ok(())
-    }
-
-    #[test]
-    fn get_storage_dir_uses_system_default_when_none() -> Result<()> {
-        let expected = system_storage_dir()?;
-        let actual = get_storage_dir(None)?;
-
-        assert_eq!(actual, expected);
-
-        Ok(())
-    }
-
-    #[test]
-    fn get_storage_dir_rejects_empty_path() {
-        let result = get_storage_dir(Some(Path::new("")));
-
-        assert!(matches!(
-            result,
-            Err(Error::Io(ref err)) if err.kind() == io::ErrorKind::InvalidInput
-        ));
-    }
-
-    #[test]
-    fn get_storage_dir_uses_env_path() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-
-        let actual = get_storage_dir(Some(dir.path()))?;
-
-        assert_eq!(actual, dir.path());
-
-        Ok(())
-    }
-
-    #[test]
-    fn get_storage_dir_accepts_nonexistent_path() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("nonexistent");
-
-        assert!(!path.exists());
-
-        let actual = get_storage_dir(Some(&path))?;
-
-        assert_eq!(actual, path);
-        assert!(!path.exists());
 
         Ok(())
     }
@@ -633,7 +507,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let store = ObjectStore::new(Some(dir.path())).unwrap();
         let id = hash_test_data(b"corrupted entry");
-        let path = store.object_path(id);
+        let path = store.layout.object_path(id);
 
         // Place a directory where the object file should be so opening/reading fails
         // with an I/O error other than NotFound

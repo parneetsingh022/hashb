@@ -2,6 +2,8 @@ use std::{path::PathBuf, process::ExitCode};
 
 use thiserror::Error;
 
+use crate::STORAGE_ENV_VARIABLE;
+
 pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Debug, Error)]
@@ -14,6 +16,12 @@ pub enum Error {
 
     #[error("no such file or directory: '{}'", path.display())]
     InvalidPath { path: PathBuf },
+
+    #[error(
+        "could not determine the default application data directory; \
+             set {STORAGE_ENV_VARIABLE} or pass --path"
+    )]
+    NoDefaultStorageDir,
 
     #[error("invalid object id: expected 64-character hex string ({0})")]
     HexParse(#[from] hex::FromHexError),
@@ -30,9 +38,10 @@ impl Error {
     pub fn exit_code(&self) -> ExitCode {
         match self {
             Error::NotFound(_) => ExitCode::from(Self::EXIT_NOT_FOUND),
-            Error::Io(_) | Error::InvalidPath { .. } | Error::HexParse(_) => {
-                ExitCode::from(Self::EXIT_FAILURE)
-            }
+            Error::Io(_)
+            | Error::InvalidPath { .. }
+            | Error::NoDefaultStorageDir
+            | Error::HexParse(_) => ExitCode::from(Self::EXIT_FAILURE),
         }
     }
 }
@@ -64,6 +73,8 @@ mod tests {
             Error::HexParse(hex::FromHexError::OddLength).exit_code(),
             ExitCode::from(2)
         );
+
+        assert_eq!(Error::NoDefaultStorageDir.exit_code(), ExitCode::from(2));
     }
 
     #[test]
