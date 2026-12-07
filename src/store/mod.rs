@@ -1,4 +1,4 @@
-pub(crate) mod paths;
+pub mod paths;
 
 use std::{
     fs,

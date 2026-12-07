@@ -44,25 +44,6 @@ impl StorePath {
         )
     }
 
-    /// Creates a `StorePath` anchored at the given `storage_dir`.
-    ///
-    /// Derives the internal `objects` and `tmp` subdirectories directly from
-    /// `storage_dir` without checking environment variables, validating existence,
-    /// or touching the filesystem. Call [`StorePath::ensure_dirs`] to create the
-    /// directories on disk, or use [`StorePath::resolve`] to discover and validate a
-    /// storage location from CLI overrides, environment variables, or the OS default.
-    pub fn with_root(storage_dir: impl AsRef<Path>) -> Self {
-        let storage_dir = storage_dir.as_ref().to_path_buf();
-        let objects_dir = storage_dir.join("objects");
-        let temp_dir = storage_dir.join("tmp");
-
-        Self {
-            storage_dir,
-            objects_dir,
-            temp_dir,
-        }
-    }
-
     pub fn ensure_dirs(&self) -> Result<()> {
         fs::create_dir_all(&self.objects_dir)?;
         fs::create_dir_all(&self.temp_dir)?;
@@ -78,6 +59,25 @@ impl StorePath {
 
     pub fn temp_path(&self) -> &Path {
         &self.temp_dir
+    }
+
+    /// Creates a `StorePath` anchored at the given `storage_dir`.
+    ///
+    /// Derives the internal `objects` and `tmp` subdirectories directly from
+    /// `storage_dir` without checking environment variables, validating existence,
+    /// or touching the filesystem. Call [`StorePath::ensure_dirs`] to create the
+    /// directories on disk, or use [`StorePath::resolve`] to discover and validate a
+    /// storage location from CLI overrides, environment variables, or the OS default.
+    pub(crate) fn with_root(storage_dir: impl AsRef<Path>) -> Self {
+        let storage_dir = storage_dir.as_ref().to_path_buf();
+        let objects_dir = storage_dir.join("objects");
+        let temp_dir = storage_dir.join("tmp");
+
+        Self {
+            storage_dir,
+            objects_dir,
+            temp_dir,
+        }
     }
 
     /// Pure resolution helper so unit tests never touch process environment variables.
